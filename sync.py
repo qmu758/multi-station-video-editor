@@ -1,3 +1,4 @@
+from core import seconds
 """ARIB TOT/TDT and audio correlation. Offsets are relative to reference video start."""
 import datetime as dt
 import subprocess
@@ -39,7 +40,7 @@ def clock(path, video_start=0, pcr_pid=None):
 
 def pcm(s,start,length):
     if s.audio is None:raise ValueError('音声なし')
-    cmd=[binary('ffmpeg'),'-v','error','-ss',str(max(0,start)),'-i',s.path,'-map',f'0:{s.audio}','-t',str(length),'-ac','1','-ar','8000','-f','f32le','pipe:1']
+    cmd=[binary('ffmpeg'),'-v','error','-ss',seconds(max(0,start)),'-i',s.path,'-map',f'0:{s.audio}','-t',seconds(length),'-ac','1','-ar','8000','-f','f32le','pipe:1']
     return np.frombuffer(subprocess.check_output(cmd,timeout=180),dtype='<f4').astype(np.float64)
 
 def match(ref,target,maxlag,rate=8000):

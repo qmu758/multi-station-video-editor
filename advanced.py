@@ -1,10 +1,11 @@
+from core import seconds
 """Bounded preview and visual matching; all positions in seconds."""
 import subprocess
 import numpy as np
 from core import binary
 
 def frames(s,start,length,rate=30):
-    cmd=[binary('ffmpeg'),'-v','error','-ss',str(max(0,start)),'-i',s.path,'-map',f'0:{s.video}','-an','-t',str(length),'-vf',f'bwdif=mode=send_frame:deint=interlaced,fps={rate},scale=96:54,setsar=1,crop=64:32:16:11,format=gray','-threads','1','-f','rawvideo','pipe:1']
+    cmd=[binary('ffmpeg'),'-v','error','-ss',seconds(max(0,start)),'-i',s.path,'-map',f'0:{s.video}','-an','-t',seconds(length),'-vf',f'bwdif=mode=send_frame:deint=interlaced,fps={rate},scale=96:54,setsar=1,crop=64:32:16:11,format=gray','-threads','1','-f','rawvideo','pipe:1']
     raw=subprocess.check_output(cmd,timeout=120)
     return np.frombuffer(raw,np.uint8).reshape(-1,32*64).astype(np.float32)
 

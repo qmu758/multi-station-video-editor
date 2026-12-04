@@ -1,3 +1,4 @@
+from core import seconds, station_name
 import json, os, re, sys, time, copy, tempfile, subprocess
 from PySide6.QtCore import QThread, Signal, QUrl
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
@@ -22,7 +23,7 @@ from core import Project,Source,probe,stream_choices,make_command,LAYOUTS,EXTENS
 
 class Window(QMainWindow):
  def __init__(self):
-  super().__init__();self.setWindowTitle('Multi Station Video Editor — Milestone 3');self.resize(1320,780)
+  super().__init__();self.setWindowTitle('Multi Station Video Editor — Milestone 3 — v0.3.1');self.resize(1320,780)
   self.project=Project();self.process=None;self.info={};self.started=0;self.total=0;self.output='';self.buffer=''
   root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root)
   buttons=QHBoxLayout();outer.addLayout(buttons)
@@ -73,7 +74,7 @@ class Window(QMainWindow):
      def stamp(s):
       info=probe(s.path);program=next((v for v in info.get('programs',[]) if any(x['index']==s.video for x in v.get('streams',[]))),{})
       return clock(s.path,s.video_start,program.get('pcr_pid'))
-     base=stamp(ref);return [(stamp(s)-base+ref.offset,1) for s in p.sources]
+     base=stamp(ref);return [(ref.offset if s is ref else stamp(s)-base+ref.offset,1) for s in p.sources]
     r=pcm(ref,t,10);out=[]
     for s in p.sources:
      if s is ref:out.append((ref.offset,1));continue
@@ -120,7 +121,7 @@ class Window(QMainWindow):
      seek=max(0,at-s.offset-abs(s.audio_adjust)-abs(s.audio_start-s.video_start)-1);seeks.append(seek);s.offset+=seek-at
     p.width=960;p.height=540;p.duration=length;p.video_bitrate='2M';p.encoder='libx264';p.preset='ultrafast';out=cache/'preview.mp4';cmd,_=make_command(p,str(out))
     indices=[i for i,x in enumerate(cmd) if x=='-i']
-    for i,seek in reversed(list(zip(indices,seeks))):cmd[i:i]=['-ss',str(seek)]
+    for i,seek in reversed(list(zip(indices,seeks))):cmd[i:i]=['-ss',seconds(seek)]
     proc=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=180)
     if proc.returncode:raise RuntimeError(proc.stderr.decode('utf-8','replace')[-5000:])
     return str(out)
@@ -142,7 +143,7 @@ class Window(QMainWindow):
    try:
     data=probe(path);vs=stream_choices(data,'video');aus=stream_choices(data,'audio')
     if not vs: raise ValueError('映像ストリームがありません')
-    station,ok=QInputDialog.getText(self,'放送局名','放送局名:',text=next((v.get('tags',{}).get('service_name') for v in data.get('programs',[]) if any(x['index']==vs[0]['index'] for x in v.get('streams',[])) and v.get('tags',{}).get('service_name')),Path(path).stem))
+    station,ok=QInputDialog.getText(self,'放送局名','放送局名:',text=station_name(data,vs[0]["index"],path))
     if not ok: continue
     s=Source(path,station or Path(path).stem,vs[0]['index'],aus[0]['index'] if aus else None,slot=len(self.project.sources),duration=float(data.get('format',{}).get('duration',0) or 0))
     self.project.sources.append(s);self.info[path]=data
