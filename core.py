@@ -12,7 +12,7 @@ def binary(name):
     return str(local) if local.exists() else (shutil.which(name) or name)
 
 def probe(path):
-    p=subprocess.run([binary('ffprobe'),'-v','error','-show_entries','format=duration:stream=index,codec_type,codec_name,width,height,channels,language:stream_tags=language,title','-of','json',str(path)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120)
+    p=subprocess.run([binary('ffprobe'),'-v','error','-show_entries','format=duration,start_time:stream=index,codec_type,codec_name,width,height,sample_aspect_ratio,display_aspect_ratio,start_time,avg_frame_rate,channels,language:stream_tags=language,title','-of','json',str(path)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120)
     if p.returncode: raise RuntimeError(p.stderr.strip() or 'ffprobe failed')
     return json.loads(p.stdout)
 
@@ -27,6 +27,8 @@ class Source:
     mute:bool=False
     slot:int=0
     duration:float=0.0
+    video_start:float=0.0
+    audio_start:float=0.0
 
 @dataclass
 class Project:
@@ -66,18 +68,18 @@ def make_command(project:Project,output:str):
     if w%2 or h%2: raise ValueError('出力解像度は偶数にしてください')
     cw=(w//cols)//2*2; ch=(h//rows)//2*2
     # normalize each input's PTS before offset; negative offsets trim at the beginning.
-    cmd=[binary('ffmpeg'),'-hide_banner','-y','-nostdin','-progress','pipe:1','-nostats']
+    cmd=[binary('ffmpeg'),'-hide_banner','-filter_complex_threads','2','-y','-nostdin','-progress','pipe:1','-nostats']
     for s in sources: cmd+=['-fflags','+genpts+discardcorrupt','-i',s.path]
-    duration=project.duration or min(max(0.01,s.duration+max(0,s.offset)) for s in sources)
+    duration=project.duration or min(s.duration+s.offset for s in sources)
     if duration<=0: raise ValueError('出力時間を指定してください')
     parts=[]; cell_names=[]; audio_names=[]
     for i,s in enumerate(sources):
         v=f'v{i}'; a=f'a{i}'
-        parts.append(f'[{i}:{s.video}]settb=AVTB,setpts=PTS-STARTPTS+({s.offset})/TB,fps={project.fps},scale={cw}:{ch}:force_original_aspect_ratio=decrease:flags=bicubic,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,trim=duration={duration},setpts=PTS-STARTPTS[{v}]')
+        parts.append(f'[{i}:{s.video}]settb=AVTB,setpts=PTS-STARTPTS,trim=start={max(0,-s.offset)},setpts=PTS-STARTPTS,fps={project.fps},scale=w=trunc(iw*sar/2)*2:h=ih,setsar=1,scale={cw}:{ch}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p,tpad=start_duration={max(0,s.offset)}:color=black,trim=duration={duration}[{v}]')
         cell_names.append((s.slot,v))
         if s.audio is not None and not s.mute:
             # asetpts + aresample first; volume before mixing. apad fills short clips.
-            parts.append(f'[{i}:{s.audio}]aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS+({s.offset})/TB,volume={max(0,s.volume):.4f},aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration={duration}[{a}]')
+            parts.append(f'[{i}:{s.audio}]asetpts=PTS-STARTPTS,aresample=48000:async=1,atrim=start={max(0,-(s.offset+s.audio_start-s.video_start))},asetpts=PTS-STARTPTS,adelay={round(max(0,s.offset+s.audio_start-s.video_start)*1000)}:all=1,volume={max(0,s.volume):.4f},aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration={duration}[{a}]')
             audio_names.append(a)
     # Base black canvas and overlay in fixed positions. Empty cells remain black.
     parts.append(f'color=c=black:s={w}x{h}:r={project.fps}:d={duration},format=yuv420p[base]')

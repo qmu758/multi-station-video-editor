@@ -1,4 +1,18 @@
-import json, os, re, sys, time
+import json, os, re, sys, time, copy, tempfile, subprocess
+from PySide6.QtCore import QThread, Signal, QUrl
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import QSlider
+from sync import clock, pcm, match
+from preview import proxy
+
+class Worker(QThread):
+ done=Signal(object); failed=Signal(str)
+ def __init__(self,fn):super().__init__();self.fn=fn
+ def run(self):
+  try:self.done.emit(self.fn())
+  except Exception as e:self.failed.emit(str(e))
+
 from pathlib import Path
 from PySide6.QtCore import Qt,QProcess,QTimer
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QGridLayout,QPushButton,QLabel,QTableWidget,QTableWidgetItem,QFileDialog,QMessageBox,QComboBox,QDoubleSpinBox,QSpinBox,QLineEdit,QProgressBar,QPlainTextEdit,QGroupBox,QHeaderView,QInputDialog)
@@ -6,7 +20,7 @@ from core import Project,Source,probe,stream_choices,make_command,LAYOUTS,EXTENS
 
 class Window(QMainWindow):
  def __init__(self):
-  super().__init__();self.setWindowTitle('Multi Station Video Editor — Milestone 1');self.resize(1320,780)
+  super().__init__();self.setWindowTitle('Multi Station Video Editor — Milestone 2');self.resize(1320,780)
   self.project=Project();self.process=None;self.info={};self.started=0;self.total=0;self.output='';self.buffer=''
   root=QWidget();self.setCentralWidget(root);outer=QVBoxLayout(root)
   buttons=QHBoxLayout();outer.addLayout(buttons)
@@ -26,12 +40,61 @@ class Window(QMainWindow):
   self.duration=QDoubleSpinBox();self.duration.setRange(0,864000);self.duration.setDecimals(2);self.duration.setSuffix(' 秒（0=自動）');form.addRow('出力時間',self.duration)
   self.vbit=QLineEdit('8M');form.addRow('映像ビットレート',self.vbit)
   self.abit=QLineEdit('192k');form.addRow('音声ビットレート',self.abit)
-  right.addWidget(QLabel('Milestone 1：分割図は配置確認用です。\n動画再生プレビューはMilestone 2で実装します。'))
+  self.quality=QComboBox();self.quality.addItems(['320','480','640']);form.addRow('プロキシ幅',self.quality)
+  for name,fn in [('TOT同期',lambda:self.sync(True)),('音声同期',lambda:self.sync(False)),('プレビュー生成',self.preview),('再生 / 停止',self.play),('±1フレーム（前）',lambda:self.step(-1)),('±1フレーム（次）',lambda:self.step(1))]:
+   b=QPushButton(name);b.clicked.connect(fn);right.addWidget(b)
+  self.video=QVideoWidget();self.video.setMinimumHeight(180);left.addWidget(self.video,1)
+  self.player=QMediaPlayer(self);self.audio=QAudioOutput(self);self.player.setAudioOutput(self.audio);self.player.setVideoOutput(self.video)
+  self.seek=QSlider(Qt.Orientation.Horizontal);left.addWidget(self.seek);self.player.durationChanged.connect(lambda n:self.seek.setRange(0,n));self.player.positionChanged.connect(lambda n:self.seek.setValue(n) if not self.seek.isSliderDown() else None);self.seek.sliderMoved.connect(self.player.setPosition)
+  self.cache=Path(tempfile.mkdtemp(prefix='msve-'));self.worker=None
   right.addStretch()
   self.progress=QProgressBar();outer.addWidget(self.progress)
   self.status=QLabel('待機中');outer.addWidget(self.status)
   self.log=QPlainTextEdit();self.log.setReadOnly(True);self.log.setMaximumHeight(155);outer.addWidget(self.log)
   self.refresh()
+ def task(self,fn,done):
+  if self.worker and self.worker.isRunning():return
+  self.worker=Worker(fn);self.worker.done.connect(done);self.worker.failed.connect(self.error);self.status.setText('処理中…');self.worker.start()
+ def sync(self,tot):
+  try:
+   self.collect();p=copy.deepcopy(self.project);i=max(0,self.table.currentRow());ref=p.sources[i]
+   if not tot:
+    t,ok=QInputDialog.getDouble(self,'音声同期','基準局の解析開始秒',30,0,86400,2)
+    if not ok:return
+    radius,ok=QInputDialog.getDouble(self,'音声同期','探索範囲 ±秒',20,1,120,1)
+    if not ok:return
+   def run():
+    if tot:
+     base=clock(ref.path,ref.video_start);return [(clock(s.path,s.video_start)-base+ref.offset,1) for s in p.sources]
+    r=pcm(ref,t,10);out=[]
+    for s in p.sources:
+     if s is ref:out.append((ref.offset,1));continue
+     center=t+ref.offset-s.offset;begin=max(0,center-radius);a=pcm(s,begin,10+2*radius);pos,score=match(r,a,radius);out.append((t+ref.offset-begin-pos,score))
+    return out
+   def done(results):
+    msg='\n'.join(f'{s.station}: {v:+.3f} 秒 / '+('TOT概算' if tot else f'相関 {c:.2f}') for s,(v,c) in zip(p.sources,results))
+    if QMessageBox.question(self,'同期結果',msg+'\n適用しますか？')==QMessageBox.StandardButton.Yes and self.project.sources==p.sources:
+     for s,(v,c) in zip(self.project.sources,results):s.offset=v
+     self.refresh()
+    self.status.setText('同期解析完了')
+   self.task(run,done)
+  except Exception as e:self.error(e)
+ def preview(self):
+  try:
+   self.collect();p=copy.deepcopy(self.project);width=int(self.quality.currentText());cache=self.cache
+   self.player.stop();self.player.setSource(QUrl())
+   def run():
+    p.sources=[proxy(s,width,cache) for s in p.sources];p.width=960;p.height=540;p.video_bitrate='2M';out=cache/'preview.mp4';cmd,_=make_command(p,str(out));subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,check=True);return str(out)
+   def done(path):self.player.setSource(QUrl.fromLocalFile(path));self.player.play();self.status.setText('プレビュー生成完了')
+   self.task(run,done)
+  except Exception as e:self.error(e)
+ def play(self):
+  if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState:self.player.pause()
+  else:self.player.play()
+ def step(self,d):self.player.pause();self.player.setPosition(max(0,self.player.position()+round(d*1000/self.fps.value())))
+ def closeEvent(self,event):
+  if self.worker and self.worker.isRunning():event.ignore();self.status.setText('処理完了後に閉じてください');return
+  self.player.stop();self.player.setSource(QUrl());import shutil;shutil.rmtree(self.cache,ignore_errors=True);super().closeEvent(event)
  def error(self,e): QMessageBox.critical(self,'エラー',str(e));self.log.appendPlainText(str(e))
  def add(self):
   paths,_=QFileDialog.getOpenFileNames(self,'TS/動画を選択','','動画 (*.ts *.m2ts *.mts *.mpg *.mpeg *.mp4 *.mkv)')
@@ -58,6 +121,11 @@ class Window(QMainWindow):
    s.station=value(0);s.video=int(value(2));s.audio=None if value(3).lower() in ('','none','なし') else int(value(3));s.offset=float(value(4));s.volume=float(value(5));s.mute=value(6).lower() in ('1','true','yes','はい','on');s.slot=int(value(7))
    if not Path(s.path).is_file():raise FileNotFoundError(s.path)
    info=self.info.get(s.path) or probe(s.path)
+   self.info[s.path]=info
+   def start(index):
+    try:return float(next(v for v in info['streams'] if v['index']==index).get('start_time',0))
+    except (ValueError,StopIteration,TypeError):return 0.0
+   s.video_start=start(s.video);s.audio_start=start(s.audio)
    if s.video not in [v['index'] for v in stream_choices(info,'video')]:raise ValueError(f'{s.station}: 映像streamが不正')
    if s.audio is not None and s.audio not in [a['index'] for a in stream_choices(info,'audio')]:raise ValueError(f'{s.station}: 音声streamが不正')
   self.project.width,self.project.height=map(int,self.res.currentText().split('x'))
