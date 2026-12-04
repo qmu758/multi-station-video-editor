@@ -12,7 +12,7 @@ def binary(name):
     return str(local) if local.exists() else (shutil.which(name) or name)
 
 def probe(path):
-    p=subprocess.run([binary('ffprobe'),'-v','error','-show_entries','format=duration,start_time:stream=index,codec_type,codec_name,width,height,sample_aspect_ratio,display_aspect_ratio,start_time,avg_frame_rate,channels,language:stream_tags=language,title','-of','json',str(path)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120)
+    p=subprocess.run([binary('ffprobe'),'-v','error','-show_programs','-show_streams','-show_format','-of','json',str(path)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120)
     if p.returncode: raise RuntimeError(p.stderr.strip() or 'ffprobe failed')
     return json.loads(p.stdout)
 
@@ -29,6 +29,7 @@ class Source:
     duration:float=0.0
     video_start:float=0.0
     audio_start:float=0.0
+    audio_adjust:float=0.0
 
 @dataclass
 class Project:
@@ -37,11 +38,14 @@ class Project:
     height:int=1080
     rows:int=0
     cols:int=0
-    fps:int=30
+    fps:int|str=30
     duration:float=0.0
     output:str=''
     video_bitrate:str='8M'
     audio_bitrate:str='192k'
+    encoder:str='libx264'
+    deinterlace:bool=True
+    preset:str='medium'
     def save(self,path): Path(path).write_text(json.dumps(asdict(self),ensure_ascii=False,indent=2),encoding='utf-8')
     @classmethod
     def load(cls,path):
@@ -75,11 +79,11 @@ def make_command(project:Project,output:str):
     parts=[]; cell_names=[]; audio_names=[]
     for i,s in enumerate(sources):
         v=f'v{i}'; a=f'a{i}'
-        parts.append(f'[{i}:{s.video}]settb=AVTB,setpts=PTS-STARTPTS,trim=start={max(0,-s.offset)},setpts=PTS-STARTPTS,fps={project.fps},scale=w=trunc(iw*sar/2)*2:h=ih,setsar=1,scale={cw}:{ch}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p,tpad=start_duration={max(0,s.offset)}:color=black,trim=duration={duration}[{v}]')
+        parts.append(f'[{i}:{s.video}]settb=AVTB,setpts=PTS-STARTPTS,trim=start={max(0,-s.offset)},setpts=PTS-STARTPTS,{('bwdif=mode=send_frame:deint=interlaced,' if project.deinterlace else '')}fps={project.fps},scale=w=trunc(iw*sar/2)*2:h=ih,setsar=1,scale={cw}:{ch}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p,tpad=start_duration={max(0,s.offset)}:color=black,trim=duration={duration}[{v}]')
         cell_names.append((s.slot,v))
         if s.audio is not None and not s.mute:
             # asetpts + aresample first; volume before mixing. apad fills short clips.
-            parts.append(f'[{i}:{s.audio}]asetpts=PTS-STARTPTS,aresample=48000:async=1,atrim=start={max(0,-(s.offset+s.audio_start-s.video_start))},asetpts=PTS-STARTPTS,adelay={round(max(0,s.offset+s.audio_start-s.video_start)*1000)}:all=1,volume={max(0,s.volume):.4f},aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration={duration}[{a}]')
+            parts.append(f'[{i}:{s.audio}]asetpts=PTS-STARTPTS,aresample=48000:async=1,atrim=start={max(0,-(s.offset+s.audio_start-s.video_start+s.audio_adjust))},asetpts=PTS-STARTPTS,adelay={round(max(0,s.offset+s.audio_start-s.video_start+s.audio_adjust)*1000)}:all=1,volume={max(0,s.volume):.4f},aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration={duration}[{a}]')
             audio_names.append(a)
     # Base black canvas and overlay in fixed positions. Empty cells remain black.
     parts.append(f'color=c=black:s={w}x{h}:r={project.fps}:d={duration},format=yuv420p[base]')
@@ -94,5 +98,5 @@ def make_command(project:Project,output:str):
     cmd+=['-filter_complex',';'.join(parts),'-map',f'[{prev}]']
     if audio_names: cmd+=['-map','[aout]','-c:a','aac','-b:a',project.audio_bitrate]
     else: cmd+=['-an']
-    cmd+=['-c:v','libx264','-preset','medium','-b:v',project.video_bitrate,'-pix_fmt','yuv420p','-t',str(duration),'-movflags','+faststart',output]
+    cmd+=['-c:v',project.encoder]+(['-preset',project.preset] if project.encoder in ('libx264','libx265') else [])+['-b:v',project.video_bitrate,'-pix_fmt','yuv420p','-t',str(duration),'-movflags','+faststart',output]
     return cmd,duration

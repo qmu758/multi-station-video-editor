@@ -5,7 +5,7 @@ import numpy as np
 from scipy.signal import correlate, correlation_lags
 from core import binary
 
-def clock(path, video_start=0):
+def clock(path, video_start=0, pcr_pid=None):
     # Associate first valid TOT/TDT with nearby PCR. PCR PID must be unambiguous.
     with open(path,'rb') as f:
         head=f.read(204*10)
@@ -22,7 +22,8 @@ def clock(path, video_start=0):
                 n=p[4];pos=5+n
                 if n>=7 and p[5]&16:
                     b=p[6:12];v=((b[0]<<25)|(b[1]<<17)|(b[2]<<9)|(b[3]<<1)|(b[4]>>7))/90000
-                    pcr[pid]=v;first.setdefault(pid,v)
+                    
+                    if pcr_pid is None or pid==pcr_pid:pcr[pid]=v;first.setdefault(pid,v)
             if pid==20 and af&1 and p[1]&64 and pos<188:
                 pos+=1+p[pos]; sec=p[pos:]
                 if len(sec)>=8 and sec[0] in (0x70,0x73):
