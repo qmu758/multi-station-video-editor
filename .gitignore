@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# FFmpeg binaries
+ffmpeg/
+ffmpeg.exe
+ffprobe.exe
+
+# Video and audio files
+*.ts
+*.m2ts
+*.mts
+*.mpg
+*.mpeg
+*.mp4
+*.mkv
+*.wav
+*.pcm
+
+# Cache and temporary files
+cache/
+proxy/
+proxies/
+temp/
+tmp/
+*.log
+
+# Local settings and projects
+config.local.json
+projects/
+
+# IDE
+.vscode/
+.idea/
+
+# Windows
+Thumbs.db
+Desktop.ini
